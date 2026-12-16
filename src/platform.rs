@@ -56,17 +56,8 @@ fn parse_macos_audio_settings(raw: &str) -> Option<(f32, bool)> {
 
 pub fn audio_state(state: &AppState) -> (f32, bool) {
     #[cfg(target_os = "windows")]
-    unsafe {
-        let mut levels = 0u32;
-        if windows_sys::Win32::Media::Audio::waveOutGetVolume(std::ptr::null_mut(), &mut levels)
-            == 0
-        {
-            let left = (levels & 0xFFFF) as f32 / 65535.0;
-            let right = (levels >> 16) as f32 / 65535.0;
-            if let Ok(mut current) = state.current_volume.lock() {
-                *current = (left + right) / 2.0;
-            }
-        }
+    if let Ok((volume, muted)) = windows_audio::with_default_output(|endpoint| endpoint.read()) {
+        return remember_audio_state(state, volume, muted);
     }
     #[cfg(target_os = "macos")]
     if let Ok(output) = Command::new("osascript")
@@ -95,25 +86,40 @@ pub fn audio_state(state: &AppState) -> (f32, bool) {
     (volume, muted)
 }
 
-pub fn volume(state: &AppState) -> f32 {
-    audio_state(state).0
+#[cfg(target_os = "windows")]
+#[path = "platform/windows_audio.rs"]
+mod windows_audio;
+
+#[cfg(target_os = "windows")]
+use crate::audio_control::AudioEndpoint;
+use crate::audio_control::VolumeChange;
+
+#[cfg(target_os = "windows")]
+fn remember_audio_state(state: &AppState, volume: f32, muted: bool) -> (f32, bool) {
+    if let Ok(mut current) = state.current_volume.lock() {
+        *current = volume;
+    }
+    state
+        .muted
+        .store(muted, std::sync::atomic::Ordering::Relaxed);
+    (volume, muted)
 }
 
-pub fn set_volume(state: &AppState, value: f32) -> Result<f32, String> {
-    let value = value.clamp(0.0, 1.0);
+pub fn change_volume(state: &AppState, change: VolumeChange) -> Result<(f32, bool), String> {
     #[cfg(target_os = "windows")]
     {
-        let word = (value * 65535.0).round() as u32;
-        let levels = word | (word << 16);
-        let result = unsafe {
-            windows_sys::Win32::Media::Audio::waveOutSetVolume(std::ptr::null_mut(), levels)
-        };
-        if result != 0 {
-            return Err(format!("Windows audio operation failed ({result})"));
-        }
+        let (volume, muted) = windows_audio::with_default_output(|endpoint| {
+            crate::audio_control::change_volume(endpoint, change)
+        })?;
+        Ok(remember_audio_state(state, volume, muted))
     }
     #[cfg(target_os = "macos")]
     {
+        let current = match change {
+            VolumeChange::Absolute(_) => 0.0,
+            VolumeChange::Step(_) => audio_state(state).0,
+        };
+        let value = change.target(current);
         let percent = (value * 100.0).round().to_string();
         let output = Command::new("osascript")
             .args(["-e", &format!("set volume output volume {percent}")])
@@ -122,26 +128,26 @@ pub fn set_volume(state: &AppState, value: f32) -> Result<f32, String> {
         if !output.status.success() {
             return Err("macOS could not change output volume".into());
         }
+        if let Ok(mut current) = state.current_volume.lock() {
+            *current = value;
+        }
+        Ok((
+            value,
+            state.muted.load(std::sync::atomic::Ordering::Relaxed),
+        ))
     }
-    if let Ok(mut current) = state.current_volume.lock() {
-        *current = value;
-    }
-    Ok(value)
 }
 
-pub fn set_mute(state: &AppState, muted: bool) -> Result<bool, String> {
+pub fn toggle_mute(state: &AppState) -> Result<bool, String> {
     #[cfg(target_os = "windows")]
     {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_VOLUME_MUTE, keybd_event};
-        let current = state.muted.load(std::sync::atomic::Ordering::Relaxed);
-        if current != muted {
-            unsafe {
-                keybd_event(VK_VOLUME_MUTE as u8, 0, 0, 0);
-            }
-        }
+        let (volume, muted) =
+            windows_audio::with_default_output(crate::audio_control::toggle_mute)?;
+        Ok(remember_audio_state(state, volume, muted).1)
     }
     #[cfg(target_os = "macos")]
     {
+        let muted = !audio_state(state).1;
         let script = format!(
             "set volume output muted {}",
             if muted { "true" } else { "false" }
@@ -153,24 +159,19 @@ pub fn set_mute(state: &AppState, muted: bool) -> Result<bool, String> {
         if !output.status.success() {
             return Err("macOS could not change mute state".into());
         }
+        state
+            .muted
+            .store(muted, std::sync::atomic::Ordering::Relaxed);
+        Ok(muted)
     }
-    state
-        .muted
-        .store(muted, std::sync::atomic::Ordering::Relaxed);
-    Ok(muted)
-}
-
-pub fn toggle_mute(state: &AppState) -> Result<bool, String> {
-    let next = !audio_state(state).1;
-    set_mute(state, next)
 }
 
 pub fn send_media(action: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-            VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MEDIA_STOP,
-            keybd_event,
+            KEYEVENTF_KEYUP, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
+            VK_MEDIA_STOP, keybd_event,
         };
         let key = match action {
             "play_pause" => VK_MEDIA_PLAY_PAUSE as u8,
@@ -181,6 +182,7 @@ pub fn send_media(action: &str) -> Result<(), String> {
         };
         unsafe {
             keybd_event(key, 0, 0, 0);
+            keybd_event(key, 0, KEYEVENTF_KEYUP, 0);
         }
     }
     #[cfg(target_os = "macos")]

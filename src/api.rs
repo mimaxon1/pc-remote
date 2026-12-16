@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 use crate::{
+    audio_control::VolumeChange,
     config, platform,
     state::{AppItem, AppState},
 };
@@ -284,23 +285,21 @@ fn route_api(
         }
         (Method::Post, "/volume") => {
             authenticate(state, body, peer)?;
-            let current = platform::volume(state);
-            let updated = if let Some(value) = body.get("value").and_then(Value::as_f64) {
-                platform::set_volume(state, value as f32)
-                    .map_err(|_| ApiError::new(500, "Audio operation failed"))?
+            let change = if let Some(value) = body.get("value").and_then(Value::as_f64) {
+                VolumeChange::Absolute(value as f32)
             } else if let Some(action) = text(body, "action") {
-                let delta = match action {
-                    "up" => 0.05,
-                    "down" => -0.05,
+                match action {
+                    "up" => VolumeChange::Step(1),
+                    "down" => VolumeChange::Step(-1),
                     _ => return Err(bad("Unknown volume action")),
-                };
-                platform::set_volume(state, current + delta)
-                    .map_err(|_| ApiError::new(500, "Audio operation failed"))?
+                }
             } else {
                 return Err(bad("Provide either value or action"));
             };
+            let (updated, muted) = platform::change_volume(state, change)
+                .map_err(|_| ApiError::new(500, "Audio operation failed"))?;
             state.log(&format!("Volume changed: {:.0}%", updated * 100.0));
-            Ok(json!({"volume":updated,"muted":state.muted.load(Ordering::Relaxed)}))
+            Ok(json!({"volume":updated,"muted":muted}))
         }
         (Method::Post, "/mute") => {
             authenticate(state, body, peer)?;

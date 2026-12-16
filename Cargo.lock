@@ -1456,7 +1456,7 @@ dependencies = [
 
 [[package]]
 name = "pc-remote"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "base64",
  "crossbeam-channel",
@@ -1476,6 +1476,7 @@ dependencies = [
  "tiny_http",
  "tray-icon",
  "uuid",
+ "windows 0.61.3",
  "windows-sys 0.61.2",
  "winresource",
 ]

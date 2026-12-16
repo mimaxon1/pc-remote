@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.2 — 2026-12-16
+
+- Windows: use the current default playback device for volume and mute, including the ±5-point buttons.
+- Release Windows media keys after sending them.
+- Show a single system audio output as read-only rather than reporting a device switch that did not occur.
+- Add mocked volume and audio-output controller regression tests.
+
+
 ## 2.0.1 — 2026-10-22
 
 - Refresh the tray, browser, Windows executable/installer and macOS bundle icons.

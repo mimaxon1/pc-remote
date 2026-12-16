@@ -654,9 +654,9 @@
               <div class="row">
                 <label>
                   <div class="label">Устройство</div>
-                  <select id="audioDeviceSelect"></select>
+                  <select id="audioDeviceSelect" disabled></select>
                 </label>
-                <button class="btn" type="button" onclick="setOutputDevice()">
+                <button class="btn" id="audioDeviceSwitch" type="button" onclick="setOutputDevice()" disabled>
                   Переключить
                 </button>
               </div>
@@ -967,6 +967,7 @@
           refreshList: "Обновить список",
           chooseOutputDevice: "Выбери устройство вывода.",
           audioDevicesFound: "Найдено устройств вывода: {count}.",
+          audioDeviceReadOnly: "Показан системный вывод. Переключение здесь недоступно.",
           audioDevicesNone: "Активные устройства вывода не найдены.",
           audioDevicesLoadFailed: "Не удалось загрузить список устройств.",
           outputSwitchedTo: "Переключено на {name}.",
@@ -1116,6 +1117,7 @@
           refreshList: "Refresh List",
           chooseOutputDevice: "Choose an output device.",
           audioDevicesFound: "Output devices found: {count}.",
+          audioDeviceReadOnly: "Showing the system output. Switching is unavailable here.",
           audioDevicesNone: "No active output devices found.",
           audioDevicesLoadFailed: "Failed to load device list.",
           outputSwitchedTo: "Switched to {name}.",
@@ -1372,7 +1374,7 @@
         setText(infoTitles[1], t("networkTitle"));
         setText(infoTitles[2], t("audioTitle"));
         setText($("audioDeviceSelect").previousElementSibling, t("deviceLabel"));
-        setText(query("#tabInfo .row button"), t("switch"));
+        setText("audioDeviceSwitch", t("switch"));
         setText(query("#tabInfo .controls button"), t("refreshList"));
 
         const settingsTitles = queryAll("#tabSettings .section-title");
@@ -2143,6 +2145,8 @@
         $("statusSub").textContent = "";
         renderInfoPlaceholders();
         $("audioDeviceSelect").innerHTML = "";
+        $("audioDeviceSelect").disabled = true;
+        $("audioDeviceSwitch").disabled = true;
         $("audioDeviceStatus").textContent = t("chooseOutputDevice");
         recentApps = [];
         pinnedApps = [];
@@ -2291,7 +2295,9 @@
           select.appendChild(option);
         }
 
-        const nextValue = forceSelectCurrent ? activeId : previousValue || activeId;
+        const nextValue = !forceSelectCurrent && devices.some((device) => String(device.id || "") === previousValue)
+          ? previousValue
+          : activeId;
         if (nextValue) select.value = nextValue;
       }
 
@@ -2304,11 +2310,13 @@
           String(activeOutput.id || ""),
           options.forceSelectCurrent === true,
         );
+        const switchable = new Set(devices.map((device) => String(device.id || "")).filter(Boolean)).size > 1;
+        $("audioDeviceSelect").disabled = !switchable;
+        $("audioDeviceSwitch").disabled = !switchable;
         $("audioOutputPill").textContent = `${t("currentLabel")}: ${activeOutput.name || "--"}`;
         $("audioDeviceStatus").textContent = options.statusText
-          || (devices.length
-            ? t("audioDevicesFound", { count: devices.length })
-            : t("audioDevicesNone"));
+          || (switchable ? t("audioDevicesFound", { count: devices.length })
+            : devices.length ? t("audioDeviceReadOnly") : t("audioDevicesNone"));
       }
 
       async function fetchAudioDevices(forceSelectCurrent = false) {
@@ -2323,13 +2331,17 @@
           renderAudioDevicesState(data, { forceSelectCurrent });
         } catch {
           await markApiUnavailable();
+          $("audioDeviceSelect").disabled = true;
+          $("audioDeviceSwitch").disabled = true;
           $("audioDeviceStatus").textContent = t("audioDevicesLoadFailed");
         }
       }
 
       async function setOutputDevice() {
         const select = $("audioDeviceSelect");
+        if ($("audioDeviceSwitch").disabled || select.disabled) return;
         const device_id = select.value;
+        if (device_id && device_id === String(lastAudioDevicesData?.active_output_device?.id || "")) return;
         if (!device_id) {
           toast(t("chooseOutputDevice"));
           return;
